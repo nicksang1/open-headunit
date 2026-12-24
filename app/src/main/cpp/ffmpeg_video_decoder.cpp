@@ -3,6 +3,7 @@
 #include <android/native_window_jni.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -15,6 +16,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
+#include <libavutil/buffer.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -111,6 +113,8 @@ public:
         if (onYuvFrameMethod == nullptr && window != nullptr && requestedWidth > 0 && requestedHeight > 0) {
             if (!canSubmitWindowFrame(env)) return false;
             ANativeWindow_setBuffersGeometry(window, requestedWidth, requestedHeight, WINDOW_FORMAT_RGBA_8888);
+            configuredWindowWidth = requestedWidth;
+            configuredWindowHeight = requestedHeight;
         }
         return true;
     }
@@ -120,15 +124,22 @@ public:
             return -1;
         }
 
-        if (av_new_packet(packet, size) < 0) {
+        if (!ensurePacketBuffer(size)) {
             return -2;
         }
+        packet->buf = av_buffer_ref(packetBuffer);
+        if (packet->buf == nullptr) {
+            return -2;
+        }
+        packet->data = packetBuffer->data;
+        packet->size = size;
 
         env->GetByteArrayRegion(input, offset, size, reinterpret_cast<jbyte*>(packet->data));
         if (env->ExceptionCheck()) {
             av_packet_unref(packet);
             return -3;
         }
+        std::memset(packet->data + size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
         packet->pts = ptsUs;
         packet->dts = ptsUs;
         // A replayed picture can precede references discarded during retirement. Preserve its
@@ -179,6 +190,10 @@ public:
         }
         if (packet != nullptr) {
             av_packet_free(&packet);
+        }
+        if (packetBuffer != nullptr) {
+            av_buffer_unref(&packetBuffer);
+            packetBufferCapacity = 0;
         }
         if (codecContext != nullptr) {
             avcodec_free_context(&codecContext);
@@ -282,6 +297,29 @@ private:
         return true;
     }
 
+    bool ensurePacketBuffer(int size) {
+        if (size <= 0 || size > INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE) {
+            return false;
+        }
+        const size_t needed = static_cast<size_t>(size) + AV_INPUT_BUFFER_PADDING_SIZE;
+        if (packetBuffer != nullptr &&
+            packetBuffer->size >= needed &&
+            av_buffer_is_writable(packetBuffer)) {
+            return true;
+        }
+        const size_t newCapacity = std::max(needed, packetBufferCapacity);
+        if (packetBuffer != nullptr) {
+            av_buffer_unref(&packetBuffer);
+        }
+        packetBuffer = av_buffer_alloc(newCapacity);
+        if (packetBuffer == nullptr) {
+            packetBufferCapacity = 0;
+            return false;
+        }
+        packetBufferCapacity = newCapacity;
+        return true;
+    }
+
     bool renderFrame(JNIEnv* env, int width, int height) {
         if (onYuvFrameMethod != nullptr) {
             logYuvFrameFormat(width, height);
@@ -290,11 +328,6 @@ private:
 
         if (window == nullptr) {
             LOGE("No output window configured");
-            return false;
-        }
-
-        if (!ensureRgbaBuffer(width, height)) {
-            LOGE("Failed to prepare RGBA buffer for %dx%d", width, height);
             return false;
         }
 
@@ -315,20 +348,15 @@ private:
             return false;
         }
 
-        sws_scale(
-            swsContext,
-            frame->data,
-            frame->linesize,
-            0,
-            height,
-            rgbaFrame->data,
-            rgbaFrame->linesize);
-
-        // Conversion can outlive logical retirement. Admit the window operation only after it,
-        // then finish any admitted lock/post pair before the native owner can be released.
+        // Admit the window operation before locking/posting so retirement cannot race an
+        // in-flight native frame submission.
         if (!canSubmitWindowFrame(env)) return false;
 
-        ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBA_8888);
+        if (configuredWindowWidth != width || configuredWindowHeight != height) {
+            ANativeWindow_setBuffersGeometry(window, width, height, WINDOW_FORMAT_RGBA_8888);
+            configuredWindowWidth = width;
+            configuredWindowHeight = height;
+        }
 
         ANativeWindow_Buffer windowBuffer;
         if (ANativeWindow_lock(window, &windowBuffer, nullptr) != 0) {
@@ -336,16 +364,52 @@ private:
             return false;
         }
 
-        const int copyWidth = std::min(width, windowBuffer.width);
-        const int copyHeight = std::min(height, windowBuffer.height);
-        auto* dst = static_cast<uint8_t*>(windowBuffer.bits);
-        const auto* src = rgbaFrame->data[0];
-        const int dstStride = windowBuffer.stride * 4;
-        const int srcStride = rgbaFrame->linesize[0];
-        const int bytesPerRow = copyWidth * 4;
+        // Scale directly into the locked RGBA window buffer to avoid an intermediate 8 MB
+        // frame buffer and full-frame memcpy on the common path.
+        if (windowBuffer.format == WINDOW_FORMAT_RGBA_8888 &&
+            windowBuffer.bits != nullptr &&
+            windowBuffer.width >= width &&
+            windowBuffer.height >= height &&
+            windowBuffer.stride > 0) {
+            uint8_t* dstSlice[4] = { static_cast<uint8_t*>(windowBuffer.bits), nullptr, nullptr, nullptr };
+            int dstStride[4] = { windowBuffer.stride * 4, 0, 0, 0 };
+            sws_scale(
+                swsContext,
+                frame->data,
+                frame->linesize,
+                0,
+                height,
+                dstSlice,
+                dstStride);
+        } else {
+            // Fallback for drivers that return an unexpected buffer format or smaller geometry.
+            if (!ensureRgbaBuffer(width, height)) {
+                ANativeWindow_unlockAndPost(window);
+                LOGE("Failed to prepare RGBA buffer for %dx%d", width, height);
+                return false;
+            }
+            sws_scale(
+                swsContext,
+                frame->data,
+                frame->linesize,
+                0,
+                height,
+                rgbaFrame->data,
+                rgbaFrame->linesize);
 
-        for (int y = 0; y < copyHeight; ++y) {
-            std::memcpy(dst + y * dstStride, src + y * srcStride, bytesPerRow);
+            const int copyWidth = std::min(width, windowBuffer.width);
+            const int copyHeight = std::min(height, windowBuffer.height);
+            auto* dst = static_cast<uint8_t*>(windowBuffer.bits);
+            const auto* src = rgbaFrame->data[0];
+            const int dstStride = windowBuffer.stride * 4;
+            const int srcStride = rgbaFrame->linesize[0];
+            const int bytesPerRow = copyWidth * 4;
+
+            if (dst != nullptr && copyWidth > 0 && copyHeight > 0 && windowBuffer.stride > 0) {
+                for (int y = 0; y < copyHeight; ++y) {
+                    std::memcpy(dst + y * dstStride, src + y * srcStride, static_cast<size_t>(bytesPerRow));
+                }
+            }
         }
 
         const int postResult = ANativeWindow_unlockAndPost(window);
@@ -489,6 +553,8 @@ private:
     int64_t repairAfterPts = AV_NOPTS_VALUE;
     AVCodecContext* codecContext = nullptr;
     AVPacket* packet = nullptr;
+    AVBufferRef* packetBuffer = nullptr;
+    size_t packetBufferCapacity = 0;
     AVFrame* frame = nullptr;
     AVFrame* rgbaFrame = nullptr;
     AVFrame* yuvFrame = nullptr;
@@ -500,6 +566,8 @@ private:
     int rgbaHeight = 0;
     int yuvWidth = 0;
     int yuvHeight = 0;
+    int configuredWindowWidth = 0;
+    int configuredWindowHeight = 0;
     int requestedWidth = 0;
     int requestedHeight = 0;
     int threads = 2;

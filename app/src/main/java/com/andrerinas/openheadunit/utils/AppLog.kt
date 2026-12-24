@@ -45,6 +45,7 @@ object AppLog {
         class File(val file: IoFile) : Logger, Closeable {
             private val writer = BufferedWriter(OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8))
             private val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+            private val reusableDate = java.util.Date()
             private val queue = ArrayBlockingQueue<Any>(QUEUE_CAPACITY)
             private val dropped = AtomicInteger(0)
             @Volatile private var closed = false
@@ -68,12 +69,11 @@ object AppLog {
                     Log.ASSERT -> "A"
                     else -> priority.toString()
                 }
-                // Timestamp here, not on the writer thread: the queue can lag, and a log whose
-                // timestamps are when a line was *written* rather than when it happened is useless
-                // for the millisecond-level causality these captures get read for.
-                val line = synchronized(dateFormat) { dateFormat.format(java.util.Date()) } +
-                        " [$tag:$level] $msg"
-                while (!queue.offer(line)) {
+                // Capture the timestamp here so millisecond causality survives queue lag,
+                // but defer Date/SimpleDateFormat work to the single writer thread to avoid
+                // cross-thread lock contention on AAP, audio, video, and UI threads.
+                val entry = LogEntry(System.currentTimeMillis(), tag, level, msg)
+                while (!queue.offer(entry)) {
                     if (queue.poll() == null) return
                     dropped.incrementAndGet()
                 }
@@ -83,8 +83,9 @@ object AppLog {
                 try {
                     while (true) {
                         val item = queue.take()
-                        if (item !is String) break
-                        val line: String = item
+                        if (item !is LogEntry) break
+                        reusableDate.time = item.timeMs
+                        val line = "${dateFormat.format(reusableDate)} [${item.tag}:${item.level}] ${item.msg}"
                         try {
                             writer.write(line)
                             writer.newLine()
@@ -125,6 +126,13 @@ object AppLog {
                     if (queue.poll() == null) break
                 }
             }
+
+            private class LogEntry(
+                val timeMs: Long,
+                val tag: String,
+                val level: String,
+                val msg: String,
+            )
 
             private companion object {
                 const val QUEUE_CAPACITY = 4096

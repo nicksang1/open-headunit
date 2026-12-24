@@ -2244,9 +2244,9 @@ class Settings(private val context: Context) {
         get() = prefs.getInt("home-widget-host-id", 0)
         set(value) { prefs.edit().putInt("home-widget-host-id", value).apply() }
 
-    @SuppressLint("ApplySharedPref")
     fun commit() {
-        prefs.edit().commit()
+        // Every setter already persists via apply(). Committing an empty Editor does not
+        // flush prior apply() calls and only adds redundant main-thread overhead.
     }
 
     @SuppressLint("ApplySharedPref")
