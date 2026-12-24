@@ -73,13 +73,15 @@ object InterfaceMacReader {
         null
     }
 
+    private val LINK_ETHER_REGEX = Regex("link/ether (([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})")
+
     /** `ip link show <iface>`, parsed for its `link/ether` line. */
     fun fromIpLink(iface: String): String? {
         var process: Process? = null
         return try {
             process = Runtime.getRuntime().exec(arrayOf("ip", "link", "show", iface))
             val output = process.inputStream.bufferedReader().use { it.readText() }
-            val match = Regex("link/ether (([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2})").find(output)
+            val match = LINK_ETHER_REGEX.find(output)
             usableOrNull(match?.groupValues?.get(1))
         } catch (e: Exception) {
             AppLog.d("InterfaceMacReader: 'ip link show $iface' failed: ${e.message}")

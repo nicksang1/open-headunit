@@ -18,8 +18,10 @@ object LabelFitPolicy {
         val singleLine: Boolean,
     )
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     /** The words of a label, the way the line breaker sees them. */
-    fun words(text: CharSequence): List<String> = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    fun words(text: CharSequence): List<String> = text.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
 
     /**
      * The smallest size a label may shrink to. [preferred] is the floor at the label's own size

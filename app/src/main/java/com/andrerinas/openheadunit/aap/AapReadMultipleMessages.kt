@@ -15,12 +15,18 @@ internal class AapReadMultipleMessages(
     faultInjector: VideoFaultInjector? = null)
     : AapRead.Base(connection, ssl, handler, onVideoRunHoled, faultInjector) {
 
-    // Increase buffers to 4MB to handle large 1080p/4K/HEVC I-frames
-    private val fifo = ByteBuffer.allocate(4 * 1024 * 1024)
+    // An AAP encrypted header encodes body length as an unsigned 16-bit integer (max 65,535 bytes).
+    // After processBulk() compacts, fifo holds at most one partial frame (4 + 4 + 65,535 = 65,543 bytes),
+    // and each read appends at most recvBuffer.size (131,080 bytes), so 256 KiB has >64 KiB headroom.
+    private val fifo = ByteBuffer.allocate(FIFO_BYTES)
     private val recvBuffer = ByteArray(Messages.DEF_BUFFER_LENGTH)
     private val recvHeader = AapMessageIncoming.EncryptedHeader()
-    private val msgBuffer = ByteArray(4 * 1024 * 1024)
+    private val msgBuffer = ByteArray(TlsApplicationPump.MAX_ENCRYPTED_BODY)
     private val skipBuffer = ByteArray(4)
+
+    companion object {
+        private const val FIFO_BYTES = 256 * 1024
+    }
 
     override fun doRead(connection: ProjectionConnection): Int {
         val size = try {

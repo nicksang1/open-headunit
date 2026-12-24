@@ -41,14 +41,8 @@ object CodecConfigScanner {
         NO_PARAMETER_SETS,
     }
 
-    /** H.264 parameter-set NAL types: SPS, PPS, and the two SPS extensions. */
-    private val AVC_PARAMETER_SETS = intArrayOf(7, 8, 13, 15)
-
     /** H.264 VCL NAL types - anything that codes picture data. */
     private val AVC_PICTURE_RANGE = 1..5
-
-    /** H.265 parameter-set NAL types: VPS, SPS, PPS. */
-    private val HEVC_PARAMETER_SETS = intArrayOf(32, 33, 34)
 
     /** H.265 VCL NAL types. Everything from 32 up is non-VCL. */
     private val HEVC_PICTURE_RANGE = 0..31
@@ -88,7 +82,6 @@ object CodecConfigScanner {
         if (size < 5) return Content.NO_PARAMETER_SETS
         val end = (offset + size).coerceAtMost(data.size)
         val scanEnd = minOf(end, offset + MAX_BYTES_SCANNED)
-        val parameterSets = if (isHevc) HEVC_PARAMETER_SETS else AVC_PARAMETER_SETS
         val pictureRange = if (isHevc) HEVC_PICTURE_RANGE else AVC_PICTURE_RANGE
 
         var i = offset
@@ -113,7 +106,7 @@ object CodecConfigScanner {
             val b = data[headerPos].toInt()
             val nalType = if (isHevc) (b and 0x7E) shr 1 else b and 0x1F
 
-            if (parameterSets.contains(nalType)) sawParameterSet = true
+            if (isParameterSet(nalType, isHevc)) sawParameterSet = true
             if (nalType in pictureRange) sawPicture = true
 
             // Both answers are settled; the rest of the unit cannot change them.
@@ -130,6 +123,12 @@ object CodecConfigScanner {
             sawParameterSet -> Content.PARAMETER_SETS_ONLY
             else -> Content.NO_PARAMETER_SETS
         }
+    }
+
+    private fun isParameterSet(nalType: Int, isHevc: Boolean): Boolean = if (isHevc) {
+        nalType == 32 || nalType == 33 || nalType == 34
+    } else {
+        nalType == 7 || nalType == 8 || nalType == 13 || nalType == 15
     }
 
     /**

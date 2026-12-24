@@ -290,11 +290,11 @@ class AapNavigationHelper(
         val roadText = listOf(currentRoad, nextRoad)
             .filter { it.isNotBlank() }
             .joinToString(" ")
-        val match = Regex("\\b([A-Za-zА-Яа-я]{1,3}[\\s-]?\\d{1,4}[A-Za-zА-Яа-я]?)\\b")
+        val match = ROUTE_NUMBER_REGEX
             .find(roadText)
             ?.groupValues
             ?.getOrNull(1)
-        return match?.replace("\\s+".toRegex(), " ")
+        return match?.replace(WHITESPACE_REGEX, " ")
     }
 
     private fun buildLaneGuidance(step: NavigationStatus.NavigationStep): String? {
@@ -692,6 +692,8 @@ class AapNavigationHelper(
     companion object {
         const val NAV_CHANNEL_ID = "headunit_navigation"
         private const val NAV_NOTIFICATION_ID = 2
+        private val ROUTE_NUMBER_REGEX = Regex("\\b([A-Za-zА-Яа-я]{1,3}[\\s-]?\\d{1,4}[A-Za-zА-Яа-я]?)\\b")
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         fun createNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

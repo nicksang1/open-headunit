@@ -64,10 +64,12 @@ object AutomationOutputPolicy {
     fun writeRefusedReason(path: String): String =
         "$path is not a directory this app may write to; use the app's Downloads or files directory"
 
+    private val DUPLICATE_SLASHES_REGEX = Regex("/+")
+
     private fun normalize(path: String): String? {
         val trimmed = path.trim()
         if (trimmed.isEmpty() || !trimmed.startsWith("/")) return null
-        return trimmed.replace(Regex("/+"), "/")
+        return trimmed.replace(DUPLICATE_SLASHES_REGEX, "/")
     }
 
     /**

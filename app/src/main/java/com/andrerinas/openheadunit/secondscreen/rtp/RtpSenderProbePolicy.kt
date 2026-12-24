@@ -9,6 +9,7 @@ object RtpSenderProbePolicy {
     private const val FIRST_APP_UID = 10000
     private const val MAX_UIDS = 8
     private const val UID_COLUMN = 7
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun socketSummary(
         tables: List<String>,
@@ -23,7 +24,7 @@ object RtpSenderProbePolicy {
         val to = sortedSetOf<Int>()
         val apps = sortedMapOf<Int, Int>()
         for (table in tables) for (line in table.lineSequence()) {
-            val f = line.trim().split(Regex("\\s+"))
+            val f = line.trim().split(WHITESPACE_REGEX)
             if (f.size <= UID_COLUMN || !f[0].endsWith(":")) continue
             val uid = f[UID_COLUMN].toIntOrNull() ?: continue
             if (f[2].endsWith("$hex:$portHex") || f[1].endsWith(":$portHex")) to.add(uid)

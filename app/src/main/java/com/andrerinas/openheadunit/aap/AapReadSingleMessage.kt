@@ -19,8 +19,8 @@ internal class AapReadSingleMessage(
     : AapRead.Base(connection, ssl, handler, onVideoRunHoled, faultInjector) {
 
     private val recvHeader = AapMessageIncoming.EncryptedHeader()
-    // Increase to 4MB to handle large 1080p/4K/HEVC I-frames
-    private val msgBuffer = ByteArray(4 * 1024 * 1024)
+    // An AAP encrypted header encodes body length as an unsigned 16-bit integer (max 65,535 bytes).
+    private val msgBuffer = ByteArray(TlsApplicationPump.MAX_ENCRYPTED_BODY)
     private val fragmentSizeBuffer = ByteArray(4)
     private var previousReadFinishedMs = 0L
 
